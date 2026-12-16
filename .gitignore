@@ -4,4 +4,3 @@ save.json
 dist/
 pkg/
 screenshot-*.png
-src/fonts/*.ttf
