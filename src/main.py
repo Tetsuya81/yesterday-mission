@@ -1,6 +1,7 @@
-# Yesterday Mission v1.2.0 — 中学2年英語アドベンチャー (KNULLI / Pygame)
-# Duolingo風: 問題形式ミックス（空欄補充・文選択・並べ替え・ペア合わせ）、XP、コンボ、ハート、進捗バー
+# Yesterday Mission v1.3.0 — 中学2年英語アドベンチャー (KNULLI / Pygame)
+# Duolingo風 + 仕分けバトル: 落ちてくる単語を正しい形の箱に仕分けて敵を攻撃する
 import json
+import math
 import os
 import sys
 
@@ -8,7 +9,7 @@ import pygame
 
 from story import SCRIPT, EPISODE_TITLE
 
-VERSION = "v1.2.0"
+VERSION = "v1.3.0"
 VW, VH = 1024, 768
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 SAVE_PATH = os.path.join(BASE_DIR, "save.json")
@@ -29,7 +30,7 @@ LOC_BG = {
     "花壇": (40, 64, 40),
 }
 PRAISES = ["すごい！", "その調子！", "Perfect!", "よくできました！", "ナイス！"]
-EX_TYPES = ("ask", "order", "match")
+EX_TYPES = ("ask", "order", "match", "battle")
 TOTAL_EX = sum(1 for b in SCRIPT if b.get("type") in EX_TYPES)
 
 
@@ -58,6 +59,41 @@ def load_sounds():
     except Exception:
         return {}
     return sounds
+
+
+def load_images():
+    """images/ フォルダの画像を読む。無い場合は空（描画フォールバック）。"""
+    imgs = {"bg": {}, "face": {}}
+    base = os.path.join(BASE_DIR, "images")
+    locmap = {"教室（放課後）": "bg_classroom", "図書室": "bg_library", "校庭": "bg_schoolyard",
+              "通学路（夕方）": "bg_road", "花壇": "bg_garden"}
+    def try_load(name):
+        for ext in (".png", ".jpg", ".webp"):
+            path = os.path.join(base, name + ext)
+            if os.path.exists(path):
+                try:
+                    return pygame.image.load(path)
+                except Exception:
+                    return None
+        return None
+    for loc, name in locmap.items():
+        img = try_load(name)
+        if img is not None:
+            try:
+                imgs["bg"][loc] = pygame.transform.smoothscale(img.convert(), (VW + 16, VH))
+            except Exception:
+                imgs["bg"][loc] = pygame.transform.smoothscale(img, (VW + 16, VH))
+    for mood, name in (("normal", "chrono_normal"), ("happy", "chrono_happy"), ("sad", "chrono_sad")):
+        img = try_load(name)
+        if img is not None:
+            imgs["face"][mood] = img
+    img = try_load("title")
+    if img is not None:
+        try:
+            imgs["title"] = pygame.transform.smoothscale(img.convert(), (VW + 16, VH))
+        except Exception:
+            imgs["title"] = pygame.transform.smoothscale(img, (VW + 16, VH))
+    return imgs
 
 
 def wrap_text(font, text, max_width):
@@ -113,6 +149,8 @@ class Game:
     def __init__(self):
         self.fonts, self.font_ok = load_fonts()
         self.sounds = load_sounds()
+        self.images = load_images()
+        self._face_cache = {}
         self.screen = "title"
         self.running = True
         self.save = {"boots": 0, "ep1_best_xp": None}
@@ -146,6 +184,20 @@ class Game:
         self.built = []
         self.used = []
         self.tile_cursor = 0
+        # battle 用
+        self.b_lane = 1
+        self.b_idx = 0
+        self.b_hp = 0
+        self.b_fall = 0.0
+        self.b_state = "fall"
+        self.b_state_t = 0
+        self.b_now = 0
+        self.b_last_tick = None
+        self.b_missed_words = []
+        # アニメーション用
+        self._seen_beat = -1
+        self.beat_t0 = 0
+        self.fb_t0 = 0
         # match 用
         self.sel_left = None
         self.locked_left = set()
@@ -205,6 +257,15 @@ class Game:
             self.cursor_side = "left"
             self.cursor_idx = 0
             self.match_msg = ""
+        if b and b.get("type") == "battle":
+            self.b_lane = 1
+            self.b_idx = 0
+            self.b_hp = b["hp"]
+            self.b_fall = 0.0
+            self.b_state = "fall"
+            self.b_state_t = 0
+            self.b_last_tick = None
+            self.b_missed_words = []
 
     def advance_beat(self):
         self.beat += 1
@@ -213,11 +274,11 @@ class Game:
         if self.beat >= len(SCRIPT):
             self.finish()
 
-    def register_mistake(self):
-        if not self.ex_mistake:
-            self.ex_mistake = True
+    def register_mistake(self, force=False):
+        if force or not self.ex_mistake:
             self.hearts = max(0, self.hearts - 1)
-            self.combo = 0
+        self.ex_mistake = True
+        self.combo = 0
 
     def judge(self, answer_text, note):
         """練習問題の完了処理。self.ex_mistake が立っていなければ初回正解。"""
@@ -238,6 +299,10 @@ class Game:
             self.play("ng")
         self.xp += gained
         self.ex_done += 1
+        try:
+            self.fb_t0 = pygame.time.get_ticks()
+        except Exception:
+            self.fb_t0 = 0
         if b.get("clue"):
             self.clues.append(b["clue"])
 
@@ -248,6 +313,88 @@ class Game:
             self.save["ep1_best_xp"] = self.xp
             self.write_save()
         self.play("fanfare")
+
+    # ---------- 仕分けバトル ----------
+    def battle_resolve(self):
+        b = self.current()
+        if not b or b.get("type") != "battle":
+            return
+        word, cat = b["items"][self.b_idx]
+        if self.b_lane == cat:
+            self.b_hp -= 1
+            self.combo += 1
+            self.max_combo = max(self.max_combo, self.combo)
+            self.xp += 5
+            self.b_state = "hit"
+            self.play("ok")
+        else:
+            self.register_mistake(force=True)
+            if self.hearts <= 0:
+                self.hearts = 3
+            self.b_missed_words.append([word, b["cats"][cat]])
+            self.b_state = "hurt"
+            self.play("ng")
+        self.b_state_t = self.b_now
+        self.b_fall = 0.0
+
+    def battle_finish(self):
+        b = self.current()
+        win = self.b_hp <= 0
+        if win and not self.ex_mistake:
+            self.score += 1
+            self.xp += 20
+            self.feedback = b["enemy"] + "をたおした！ ノーミス +20 XP"
+            self.feedback_good = True
+            self.play("fanfare")
+        elif win:
+            self.xp += 10
+            self.feedback = b["enemy"] + "をたおした！ 仕分けミス " + str(len(self.b_missed_words)) + " 件。 " + b["note"]
+            self.feedback_good = False
+            self.play("ok")
+        else:
+            self.feedback = b["enemy"] + "は逃げていった…… 仕分けミスを確認しよう。 " + b["note"]
+            self.feedback_good = False
+            self.play("ng")
+        if self.b_missed_words:
+            self.missed.append({"type": "battle", "enemy": b["enemy"],
+                                "words": self.b_missed_words, "note": b["note"]})
+        self.ex_done += 1
+        if b.get("clue"):
+            self.clues.append(b["clue"])
+        self.b_state = "done"
+        try:
+            self.fb_t0 = pygame.time.get_ticks()
+        except Exception:
+            self.fb_t0 = 0
+
+    def update(self, ticks):
+        """バトルの落下を進める。メインループから毎フレーム呼ばれる。"""
+        self.b_now = ticks
+        if self.screen != "play" or self.feedback:
+            self.b_last_tick = None
+            return
+        b = self.current()
+        if not b or b.get("type") != "battle" or self.b_state == "done":
+            self.b_last_tick = None
+            return
+        if self.b_last_tick is None:
+            self.b_last_tick = ticks
+            return
+        dt = ticks - self.b_last_tick
+        self.b_last_tick = ticks
+        if self.b_state == "fall":
+            dur = max(1600, 3000 - self.b_idx * 130)
+            self.b_fall += dt / dur
+            if self.b_fall >= 1.0:
+                self.battle_resolve()
+        elif self.b_state in ("hit", "hurt"):
+            if ticks - self.b_state_t >= 420:
+                if self.b_hp <= 0 or self.b_idx + 1 >= len(b["items"]):
+                    self.battle_finish()
+                else:
+                    self.b_idx += 1
+                    self.b_fall = 0.0
+                    self.b_state = "fall"
 
     # ---------- 練習問題の操作（入力層とテストの両方から使う） ----------
     def pick_tile(self, idx):
@@ -400,6 +547,18 @@ class Game:
                     self.undo_tile()
                 else:
                     self.screen = "title"
+        elif t == "battle":
+            if act == "left":
+                self.b_lane = max(0, self.b_lane - 1)
+                self.play("move")
+            elif act == "right":
+                self.b_lane = min(len(b["cats"]) - 1, self.b_lane + 1)
+                self.play("move")
+            elif act == "confirm":
+                if self.b_state == "fall":
+                    self.battle_resolve()
+            elif act == "back":
+                self.screen = "title"
         elif t == "match":
             n = len(b["pairs"])
             locked = self.locked_left if self.cursor_side == "left" else self.locked_right
@@ -461,7 +620,14 @@ class Game:
         surface.blit(img, (x + pad, y + 6))
         return w
 
-    def avatar(self, surface, cx, cy, r, mood="normal"):
+    def avatar(self, surface, cx, cy, r, mood="normal", ticks=0):
+        bob = int(3 * math.sin(ticks / 480.0)) if ticks else 0
+        face = self.face_circle(mood, r)
+        if face is not None:
+            pygame.draw.circle(surface, (120, 130, 150), (cx, cy + bob), r + 3)
+            surface.blit(face, (cx - r, cy + bob - r))
+            return
+        cy = cy + bob
         pygame.draw.circle(surface, (214, 220, 232), (cx, cy), r)
         pygame.draw.circle(surface, (120, 130, 150), (cx, cy), r, 3)
         pygame.draw.line(surface, (214, 220, 232), (cx, cy - r), (cx, cy - r - r // 3), 4)
@@ -478,6 +644,103 @@ class Game:
             pygame.draw.circle(surface, (40, 200, 230), (cx - r // 3, ey), er)
             pygame.draw.circle(surface, (40, 200, 230), (cx + r // 3, ey), er)
         pygame.draw.arc(surface, (30, 40, 60), (cx - r // 4, cy + r // 6, r // 2, r // 3), 3.4, 6.0, 3)
+
+    _dim_cache = None
+
+    def dim(self, surface, alpha):
+        if Game._dim_cache is None:
+            Game._dim_cache = pygame.Surface((VW, VH))
+            Game._dim_cache.fill((0, 0, 0))
+        Game._dim_cache.set_alpha(alpha)
+        surface.blit(Game._dim_cache, (0, 0))
+
+    def face_circle(self, mood, r):
+        key = (mood, r)
+        if key in self._face_cache:
+            return self._face_cache[key]
+        src = self.images.get("face", {}).get(mood)
+        if src is None:
+            return None
+        try:
+            img = pygame.transform.smoothscale(src, (r * 2, r * 2)).convert_alpha()
+        except Exception:
+            return None
+        mask = pygame.Surface((r * 2, r * 2), pygame.SRCALPHA)
+        pygame.draw.circle(mask, (255, 255, 255, 255), (r, r), r)
+        img.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+        self._face_cache[key] = img
+        return img
+
+    def draw_particles(self, surface, ticks):
+        for i in range(14):
+            x = (i * 197 + 60) % VW
+            y = VH - ((ticks // 30 + i * 97) % (VH + 40)) + 20
+            col = GOLD if i % 3 else (110, 200, 240)
+            pygame.draw.circle(surface, col, (x, y), 3 if i % 2 else 2)
+
+    def draw_battle(self, surface, b, ticks):
+        f = self.fonts
+        self.type_chip(surface, b, "仕分けバトル")
+        img = f["small"].render("単語 " + str(min(self.b_idx + 1, len(b["items"]))) + " / " + str(len(b["items"])), True, GRAY)
+        surface.blit(img, (60, 190))
+        # 敵ノイズ
+        cx, cy = VW // 2, 300
+        shake = int(5 * abs(((ticks // 40) % 3) - 1)) if self.b_state == "hit" else 0
+        for k in range(10):
+            ang = k * (math.pi * 2 / 10) + ticks / 2600.0
+            x1 = cx + shake + int(66 * math.cos(ang))
+            y1 = cy + int(66 * math.sin(ang))
+            pygame.draw.line(surface, (48, 32, 70), (cx + shake, cy), (x1, y1), 12)
+        pygame.draw.circle(surface, (48, 32, 70), (cx + shake, cy), 58)
+        pygame.draw.circle(surface, (62, 42, 90), (cx + shake, cy), 46)
+        pygame.draw.circle(surface, (255, 80, 80), (cx + shake - 18, cy - 8), 8)
+        pygame.draw.circle(surface, (255, 80, 80), (cx + shake + 18, cy - 8), 8)
+        pygame.draw.line(surface, (255, 80, 80), (cx + shake - 28, cy - 26), (cx + shake - 8, cy - 18), 4)
+        pygame.draw.line(surface, (255, 80, 80), (cx + shake + 28, cy - 26), (cx + shake + 8, cy - 18), 4)
+        for k in range(4):
+            x0 = cx + shake - 24 + k * 14
+            pygame.draw.line(surface, (230, 230, 240), (x0, cy + 22), (x0 + 7, cy + 32), 3)
+            pygame.draw.line(surface, (230, 230, 240), (x0 + 7, cy + 32), (x0 + 14, cy + 22), 3)
+        # 敵の名前とHP
+        name = b["enemy"]
+        nw = f["bold"].size(name)[0] + 40
+        pygame.draw.rect(surface, (34, 36, 50), ((VW - nw) // 2, 116, nw, 44), border_radius=22)
+        img = f["bold"].render(name, True, (255, 150, 150))
+        surface.blit(img, ((VW - img.get_width()) // 2, 122))
+        pygame.draw.rect(surface, (40, 42, 56), (312, 176, 400, 18), border_radius=9)
+        hpw = int(400 * max(0, self.b_hp) / b["hp"])
+        if hpw > 0:
+            pygame.draw.rect(surface, GREEN if self.b_hp * 2 > b["hp"] else RED, (312, 176, hpw, 18), border_radius=9)
+        if self.b_state == "hit":
+            img = f["big"].render("ヒット！", True, GOLD)
+            surface.blit(img, (cx + 100, cy - 40))
+        elif self.b_state == "hurt":
+            word, cat = b["items"][self.b_idx]
+            img = f["bold"].render("ミス！ 正しくは「" + b["cats"][cat] + "」", True, (255, 150, 130))
+            surface.blit(img, ((VW - img.get_width()) // 2, 420))
+        # 落ちてくる単語
+        n = len(b["cats"])
+        centers = [VW * (2 * i + 1) // (2 * n) for i in range(n)]
+        if self.b_state == "fall" and self.b_idx < len(b["items"]):
+            word = b["items"][self.b_idx][0]
+            w = f["mid"].size(word)[0] + 56
+            wy = 430 + int(self.b_fall * 180)
+            x = centers[self.b_lane] - w // 2
+            pygame.draw.rect(surface, (8, 8, 14), (x, wy + 5, w, 58), border_radius=29)
+            pygame.draw.rect(surface, BLUE, (x, wy, w, 58), border_radius=29)
+            img = f["mid"].render(word, True, WHITE)
+            surface.blit(img, (centers[self.b_lane] - img.get_width() // 2, wy + 12))
+        # レーン（箱）
+        for i, cat in enumerate(b["cats"]):
+            x = i * (VW // n) + 10
+            w = VW // n - 20
+            selected = i == self.b_lane
+            self.card(surface, (x, 656, w, 60), (38, 44, 66) if selected else (26, 28, 40), 16, BLUE if selected else None)
+            img = f["mid"].render(cat, True, WHITE)
+            surface.blit(img, (x + (w - img.get_width()) // 2, 670))
+            if selected:
+                self.avatar(surface, centers[i], 622, 17, "normal", ticks)
+        draw_center(surface, f["small"], "左右で移動、Aボタンで落とす", 730, GRAY)
 
     def header(self, surface):
         f = self.fonts
@@ -501,8 +764,14 @@ class Game:
     def draw(self, surface, ticks=0):
         f = self.fonts
         if self.screen == "title":
-            surface.blit(self.bg_gradient(), (0, 0))
-            self.avatar(surface, VW // 2, 170, 74)
+            if "title" in self.images:
+                pan = -8 + int(4 * math.sin(ticks / 5200.0))
+                surface.blit(self.images["title"], (pan, 0))
+                self.dim(surface, 100)
+            else:
+                surface.blit(self.bg_gradient(), (0, 0))
+            self.draw_particles(surface, ticks)
+            self.avatar(surface, VW // 2, 170, 74, "normal", ticks)
             draw_center(surface, f["big"], "Yesterday Mission", 280)
             draw_center(surface, f["small"], "@yesterday_mission ・ 中学2年英語", 362, GRAY)
             # スタートボタン（ピル）
@@ -520,14 +789,14 @@ class Game:
             if best is not None:
                 draw_center(surface, f["mid"], "ベスト " + str(best) + " XP ・ クリア済み", 600, GOLD)
             else:
-                draw_center(surface, f["mid"], "空欄補充／文選択／並べ替え／ペア合わせ", 600)
+                draw_center(surface, f["mid"], "空欄補充／並べ替え／ペア合わせ／仕分けバトル", 600)
             draw_center(surface, f["small"], "起動回数 " + str(self.save["boots"]) + " 回 ・ Bボタン： 終了", 686, GRAY)
         elif self.screen == "play":
             self.draw_play(surface, ticks)
         elif self.screen == "clear":
             surface.blit(self.bg_gradient(), (0, 0))
             self.draw_confetti(surface, ticks)
-            self.avatar(surface, VW // 2, 120, 56, "happy")
+            self.avatar(surface, VW // 2, 120, 56, "happy", ticks)
             draw_center(surface, f["big"], "エピソード クリア！", 196)
             total = TOTAL_EX
             rank = "S" if self.score >= total else "A" if self.score >= total - 2 else "B" if self.score >= total - 4 else "C"
@@ -561,6 +830,8 @@ class Game:
                 lines = [b["hint"], "", "正解: " + " ".join(b["answer"]) + "."]
             elif b["type"] == "match":
                 lines = [p[0] + " = " + p[1] for p in b["pairs"]]
+            elif b["type"] == "battle":
+                lines = [w + " → " + c for w, c in b["words"]]
             y = 146
             for line in lines:
                 if line:
@@ -586,7 +857,17 @@ class Game:
     def draw_play(self, surface, ticks):
         f = self.fonts
         b = self.current()
-        surface.blit(self.bg_gradient(), (0, 0))
+        if self._seen_beat != self.beat:
+            self._seen_beat = self.beat
+            self.beat_t0 = ticks
+        bg = self.images.get("bg", {}).get(self.location)
+        if bg is not None:
+            pan = -8 + int(4 * math.sin(ticks / 5200.0))
+            surface.blit(bg, (pan, 0))
+            self.dim(surface, 95)
+        else:
+            surface.blit(self.bg_gradient(), (0, 0))
+        self.draw_particles(surface, ticks)
         self.header(surface)
         if b is None:
             return
@@ -601,37 +882,41 @@ class Game:
             self.draw_order(surface, b)
         elif b["type"] == "match":
             self.draw_match(surface, b)
+        elif b["type"] == "battle":
+            self.draw_battle(surface, b, ticks)
         if self.feedback and b["type"] in EX_TYPES:
-            self.draw_feedback(surface, b, mood)
+            self.draw_feedback(surface, b, mood, ticks)
 
     def draw_say(self, surface, b, ticks):
         f = self.fonts
-        # SNS投稿カード
-        self.card(surface, (80, 150, VW - 160, 330), (26, 28, 40), 22)
+        # SNS投稿カード（スライドイン）
+        t = max(0.0, 1.0 - (ticks - self.beat_t0) / 280.0)
+        off = int(44 * t * t)
+        self.card(surface, (80 + off, 150, VW - 160, 330), (26, 28, 40), 22)
         if b["who"] == "クロノ":
-            self.avatar(surface, 150, 216, 34)
+            self.avatar(surface, 150 + off, 216, 34, "normal", ticks)
         else:
             colors = [(240, 150, 110), (120, 200, 150), (130, 170, 250), (230, 170, 90)]
             col = colors[sum(b["who"].encode("utf-8")) % len(colors)]
-            pygame.draw.circle(surface, col, (150, 216), 34)
+            pygame.draw.circle(surface, col, (150 + off, 216), 34)
             img = f["bold"].render(b["who"][0], True, DARK)
-            surface.blit(img, (150 - img.get_width() // 2, 216 - img.get_height() // 2))
+            surface.blit(img, (150 + off - img.get_width() // 2, 216 - img.get_height() // 2))
         img = f["bold"].render(b["who"], True, WHITE)
-        surface.blit(img, (204, 182))
+        surface.blit(img, (204 + off, 182))
         img = f["small"].render("@" + b["who"] + " ・ 昨日", True, GRAY)
-        surface.blit(img, (204, 224))
+        surface.blit(img, (204 + off, 224))
         y = 286
         for line in wrap_text(f["talk"], b["text"], VW - 260):
             img = f["talk"].render(line, True, WHITE)
-            surface.blit(img, (120, y))
+            surface.blit(img, (120 + off, y))
             y += 46
         # リアクション行
-        draw_heart(surface, 120, 428, True)
+        draw_heart(surface, 120 + off, 428, True)
         img = f["small"].render("24", True, GRAY)
-        surface.blit(img, (162, 430))
-        pygame.draw.rect(surface, GRAY, (250, 430, 30, 22), 2, border_radius=8)
+        surface.blit(img, (162 + off, 430))
+        pygame.draw.rect(surface, GRAY, (250 + off, 430, 30, 22), 2, border_radius=8)
         img = f["small"].render("8", True, GRAY)
-        surface.blit(img, (292, 430))
+        surface.blit(img, (292 + off, 430))
         if (ticks // 600) % 2 == 0:
             label = "A ▸ つぎへ"
             w = f["small"].size(label)[0] + 40
@@ -639,22 +924,24 @@ class Game:
             img = f["small"].render(label, True, WHITE)
             surface.blit(img, ((VW - w) // 2 + 20, 549))
 
-    def draw_feedback(self, surface, b, mood):
+    def draw_feedback(self, surface, b, mood, ticks=0):
         f = self.fonts
-        # 下からせり出すシート風パネル
+        # 下からせり出すシート風パネル（スライドアップ）
+        t = max(0.0, 1.0 - (ticks - self.fb_t0) / 220.0) if ticks else 0.0
+        off = int(268 * t * t)
         color = (22, 64, 40) if self.feedback_good else (74, 30, 30)
         border = GREEN if self.feedback_good else RED
-        pygame.draw.rect(surface, color, (0, 500, VW, 268))
-        pygame.draw.line(surface, border, (0, 500), (VW, 500), 4)
-        self.avatar(surface, 96, 596, 44, mood)
-        y = 536
+        pygame.draw.rect(surface, color, (0, 500 + off, VW, 268))
+        pygame.draw.line(surface, border, (0, 500 + off), (VW, 500 + off), 4)
+        self.avatar(surface, 96, 596 + off, 44, mood, ticks)
+        y = 536 + off
         for line in wrap_text(f["talk"], self.feedback, VW - 260):
             img = f["talk"].render(line, True, GOLD if self.feedback_good else WHITE)
             surface.blit(img, (170, y))
             y += 46
         if self.feedback_good and b.get("clue"):
-            self.pill(surface, 170, 648, "手がかり「" + b["clue"] + "」ゲット！", f["small"], GOLD, (16, 44, 28))
-        draw_center(surface, f["small"], "Aボタン： 次へ", 724, GRAY)
+            self.pill(surface, 170, 648 + off, "手がかり「" + b["clue"] + "」ゲット！", f["small"], GOLD, (16, 44, 28))
+        draw_center(surface, f["small"], "Aボタン： 次へ", 724 + off, GRAY)
 
     def type_chip(self, surface, b, label):
         f = self.fonts
@@ -812,7 +1099,9 @@ def main():
                         axis_cooldown = 12
         if axis_cooldown > 0:
             axis_cooldown -= 1
-        game.draw(canvas, pygame.time.get_ticks())
+        now = pygame.time.get_ticks()
+        game.update(now)
+        game.draw(canvas, now)
         dw, dh = display.get_size()
         scale = min(dw / VW, dh / VH)
         scaled = pygame.transform.smoothscale(canvas, (int(VW * scale), int(VH * scale)))

@@ -1,5 +1,5 @@
-# エピソード1「きえたメモリーコア」台本データ v1.1
-# beat: say=会話 / ask=空欄補充・文選択 / order=並べ替え / match=ペア合わせ / loc=場所変更
+# エピソード1「きえたメモリーコア」台本データ v1.3（仕分けバトル追加）
+# beat: say=会話 / ask=空欄補充・文選択 / order=並べ替え / match=ペア合わせ / battle=仕分けバトル / loc=場所変更
 EPISODE_TITLE = "エピソード1 きえたメモリーコア"
 
 SCRIPT = [
@@ -52,6 +52,14 @@ SCRIPT = [
      "note": "過去の疑問文は Did で始めます。",
      "clue": None},
     {"type": "say", "who": "タケル", "text": "光は図書室の裏の花壇のあたりに落ちたと思う。部活のみんなも見てたよ。"},
+    {"type": "say", "who": "クロノ", "text": "まって……時間のゆがみ「ノイズ」が現れた！ 落ちてくる単語を、正しい形の箱に仕分けして攻撃しよう。左右で移動、Aボタンで落とすよ！"},
+    {"type": "battle", "enemy": "ノイズ", "hp": 5,
+     "cats": ["過去形", "現在の形", "未来の形"],
+     "items": [["played", 0], ["plays", 1], ["will play", 2], ["went", 0], ["goes", 1],
+               ["will go", 2], ["saw", 0], ["sees", 1], ["will see", 2], ["was", 0]],
+     "note": "過去形は played / went / saw / was、未来の形は will + 原形です。",
+     "clue": None},
+    {"type": "say", "who": "ユイ", "text": "今の……何だったの？ でも、花壇への手がかりは消えてない。行こう！"},
     {"loc": "通学路（夕方）"},
     {"type": "say", "who": "ミサキ", "text": "私、昨日の8時ごろ電話で話していたの。そのときに花壇のそばを通ったわ。"},
     {"type": "say", "who": "クロノ", "text": "動きを表す単語の過去形も確認しておこう。"},
@@ -66,7 +74,14 @@ SCRIPT = [
      "clue": None},
     {"type": "say", "who": "ミサキ", "text": "写真を撮ったの。花壇の土が、少しだけ光って見えるでしょう？"},
     {"loc": "花壇"},
-    {"type": "say", "who": "クロノ", "text": "コアの反応が強い……この花壇で間違いない！ ユイ、最後に昨日の帰り道を思い出して。"},
+    {"type": "say", "who": "クロノ", "text": "コアの反応が強い……この花壇で間違いない！ ……大きいのが来るよ、ノイズ・キングだ！"},
+    {"type": "battle", "enemy": "ノイズ・キング", "hp": 7,
+     "cats": ["過去形", "過去進行形", "現在の形"],
+     "items": [["walked", 0], ["was walking", 1], ["walks", 2], ["talked", 0], ["was talking", 1],
+               ["talks", 2], ["played", 0], ["was playing", 1], ["plays", 2], ["saw", 0]],
+     "note": "過去進行形は was / were + -ing です。",
+     "clue": "コアのカケラ"},
+    {"type": "say", "who": "クロノ", "text": "やった、静かになった。ユイ、最後に昨日の帰り道を思い出して。"},
     {"type": "order", "hint": "石は花壇にありました。",
      "tiles": ["stone", "The", "garden", "in", "was", "the"],
      "answer": ["The", "stone", "was", "in", "the", "garden"],
