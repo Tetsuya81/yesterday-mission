@@ -1,0 +1,8 @@
+__pycache__/
+save.json
+*.log
+dist/
+pkg/
+screenshot-*.png
+src/sounds/*.wav
+src/fonts/*.ttf

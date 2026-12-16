@@ -1,0 +1,36 @@
+# Yesterday Mission
+
+中学2年生向け英語アドベンチャーゲーム。TrimUI Brick Pro + KNULLI（Ports）で動作する Pygame 製。
+
+未来から来たロボット「クロノ」と一緒に、昨日の出来事を英語でたどって落としたメモリーコアを探す物語。
+問題は会話の中に組み込まれ、正解すると「手がかり」が集まる。間違えた問題はクリア後に復習できる。
+
+- エピソード1「きえたメモリーコア」: 過去形・過去進行形・when（全10問）
+- エピソード2〜5: 制作予定（未来形、助動詞、不定詞・動名詞、比較）
+
+## 動作環境
+- KNULLI (Batocera系) の Ports。実機には Python 3 + Pygame が標準搭載されている前提
+- 操作: 十字キーで選択、Aボタン（SDL joy button 6）で決定、Bボタン（同 5）で戻る
+- 画面: 1024x768 仮想解像度（レターボックス表示）
+- バージョンは画面右下に常時表示
+
+## ファイル構成
+- `src/main.py` ゲーム本体（エンジン）
+- `src/story.py` エピソードの台本データ（会話と問題）
+- `src/fonts/` 日本語フォント置き場（Zen Kaku Gothic New、OFLライセンス。入手方法は `src/fonts/README.md`）
+- `src/sounds/` 効果音（wav は `tools/gen_sounds.py` で生成するためリポジトリに含めない）
+- `tools/gen_sounds.py` 効果音の生成スクリプト
+- `ports/YesterdayMission.sh` KNULLI Ports 用起動スクリプト
+
+## 実機への入れ方
+1. `src/` の中身を実機の `/userdata/roms/ports/yesterday_mission/` へ
+2. `ports/YesterdayMission.sh` を `/userdata/roms/ports/` へ置き、実行権限を付ける
+3. KNULLI のゲームリストを更新し、Ports から YesterdayMission を起動
+
+USB接続した Mac からは ADB（本体の USB Mode を ADB に設定）で `adb push` できる。
+
+## セーブ
+`yesterday_mission/save.json` に起動回数とベストスコアを保存する（リポジトリには含めない）。
+
+## ライセンス
+フォントは SIL Open Font License 1.1（Google Fonts 配布の Zen Kaku Gothic New）。
