@@ -1,5 +1,5 @@
-# Yesterday Mission v1.3.0 — 中学2年英語アドベンチャー (KNULLI / Pygame)
-# Duolingo風 + 仕分けバトル: 落ちてくる単語を正しい形の箱に仕分けて敵を攻撃する
+# Yesterday Mission v1.4.0 — 中学2年英語アドベンチャー (KNULLI / Pygame)
+# Duolingo風 + 仕分けバトル + 複数エピソード（タイトル画面でエピソードを選ぶ）
 import json
 import math
 import os
@@ -7,9 +7,9 @@ import sys
 
 import pygame
 
-from story import SCRIPT, EPISODE_TITLE
+from episodes import EPISODES
 
-VERSION = "v1.3.0"
+VERSION = "v1.4.0"
 VW, VH = 1024, 768
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 SAVE_PATH = os.path.join(BASE_DIR, "save.json")
@@ -22,16 +22,37 @@ GOLD = (255, 210, 80)
 DARK = (16, 20, 34)
 PINK = (240, 100, 140)
 
-LOC_BG = {
-    "教室（放課後）": (58, 48, 38),
-    "図書室": (38, 52, 44),
-    "校庭": (36, 58, 74),
-    "通学路（夕方）": (74, 50, 44),
-    "花壇": (40, 64, 40),
-}
 PRAISES = ["すごい！", "その調子！", "Perfect!", "よくできました！", "ナイス！"]
 EX_TYPES = ("ask", "order", "match", "battle")
-TOTAL_EX = sum(1 for b in SCRIPT if b.get("type") in EX_TYPES)
+
+
+def count_ex(script):
+    """台本に含まれる練習問題の数。"""
+    return sum(1 for b in script if b.get("type") in EX_TYPES)
+
+
+def load_save(path):
+    """save.json を読み、複数エピソード形式（best_xp 辞書）へ移行して返す。
+
+    旧形式 {"boots": n, "ep1_best_xp": x} もそのまま読める。ep1_best_xp は互換のため残す。
+    """
+    save = {"boots": 0, "ep1_best_xp": None, "best_xp": {}}
+    try:
+        if os.path.exists(path):
+            with open(path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            if isinstance(data, dict):
+                save.update(data)
+    except Exception:
+        pass
+    if not isinstance(save.get("best_xp"), dict):
+        save["best_xp"] = {}
+    old = save.get("ep1_best_xp")
+    if old is not None and save["best_xp"].get("ep1") is None:
+        save["best_xp"]["ep1"] = old
+    if save["best_xp"].get("ep1") is not None and save.get("ep1_best_xp") is None:
+        save["ep1_best_xp"] = save["best_xp"]["ep1"]
+    return save
 
 
 def load_fonts():
@@ -61,12 +82,13 @@ def load_sounds():
     return sounds
 
 
-def load_images():
-    """images/ フォルダの画像を読む。無い場合は空（描画フォールバック）。"""
+def load_images(episodes=EPISODES):
+    """images/ フォルダの画像を読む。無い場合は空（描画フォールバック）。
+
+    背景は各エピソードの locations に書かれた画像名で読み、imgs["bg"][画像名] に入れる。
+    """
     imgs = {"bg": {}, "face": {}}
     base = os.path.join(BASE_DIR, "images")
-    locmap = {"教室（放課後）": "bg_classroom", "図書室": "bg_library", "校庭": "bg_schoolyard",
-              "通学路（夕方）": "bg_road", "花壇": "bg_garden"}
     def try_load(name):
         for ext in (".png", ".jpg", ".webp"):
             path = os.path.join(base, name + ext)
@@ -76,13 +98,18 @@ def load_images():
                 except Exception:
                     return None
         return None
-    for loc, name in locmap.items():
+    names = []
+    for ep in episodes:
+        for name, _color in ep.get("locations", {}).values():
+            if name not in names:
+                names.append(name)
+    for name in names:
         img = try_load(name)
         if img is not None:
             try:
-                imgs["bg"][loc] = pygame.transform.smoothscale(img.convert(), (VW + 16, VH))
+                imgs["bg"][name] = pygame.transform.smoothscale(img.convert(), (VW + 16, VH))
             except Exception:
-                imgs["bg"][loc] = pygame.transform.smoothscale(img, (VW + 16, VH))
+                imgs["bg"][name] = pygame.transform.smoothscale(img, (VW + 16, VH))
     for mood, name in (("normal", "chrono_normal"), ("happy", "chrono_happy"), ("sad", "chrono_sad")):
         img = try_load(name)
         if img is not None:
@@ -153,18 +180,37 @@ class Game:
         self._face_cache = {}
         self.screen = "title"
         self.running = True
-        self.save = {"boots": 0, "ep1_best_xp": None}
+        self.save = load_save(SAVE_PATH)
         try:
-            if os.path.exists(SAVE_PATH):
-                with open(SAVE_PATH, "r", encoding="utf-8") as fh:
-                    self.save.update(json.load(fh))
-        except Exception:
-            pass
-        self.save["boots"] = int(self.save.get("boots") or 0) + 1
+            self.save["boots"] = int(self.save.get("boots") or 0) + 1
+        except (TypeError, ValueError):
+            self.save["boots"] = 1
         self.write_save()
+        self.ep_idx = 0
         self.beat = 0
-        self.location = "教室（放課後）"
+        self.location = self.episode.get("initial_loc", "")
         self.reset_run()
+
+    # ---------- エピソード ----------
+    @property
+    def episode(self):
+        return EPISODES[self.ep_idx]
+
+    @property
+    def script(self):
+        return self.episode["script"]
+
+    @property
+    def total_ex(self):
+        return count_ex(self.script)
+
+    def best_xp(self, ep=None):
+        ep = ep or self.episode
+        return self.save.get("best_xp", {}).get(ep["id"])
+
+    def select_episode(self, step):
+        self.ep_idx = (self.ep_idx + step) % len(EPISODES)
+        self.play("move")
 
     def reset_run(self):
         self.selected = 0
@@ -222,13 +268,15 @@ class Game:
                 pass
 
     def current(self):
-        if self.beat < len(SCRIPT):
-            return SCRIPT[self.beat]
+        if self.beat < len(self.script):
+            return self.script[self.beat]
         return None
 
-    def start_episode(self):
+    def start_episode(self, idx=None):
+        if idx is not None:
+            self.ep_idx = idx % len(EPISODES)
         self.beat = 0
-        self.location = "教室（放課後）"
+        self.location = self.episode.get("initial_loc", "")
         self.reset_run()
         self.screen = "play"
         self.play("start")
@@ -271,7 +319,7 @@ class Game:
         self.beat += 1
         self.apply_loc()
         self.init_exercise()
-        if self.beat >= len(SCRIPT):
+        if self.beat >= len(self.script):
             self.finish()
 
     def register_mistake(self, force=False):
@@ -308,9 +356,12 @@ class Game:
 
     def finish(self):
         self.screen = "clear"
-        best = self.save.get("ep1_best_xp")
+        ep_id = self.episode["id"]
+        best = self.best_xp()
         if best is None or self.xp > best:
-            self.save["ep1_best_xp"] = self.xp
+            self.save.setdefault("best_xp", {})[ep_id] = self.xp
+            if ep_id == "ep1":
+                self.save["ep1_best_xp"] = self.xp  # 旧形式との互換
             self.write_save()
         self.play("fanfare")
 
@@ -410,7 +461,7 @@ class Game:
             built_words = [b["tiles"][i] for i in self.built]
             if built_words != b["answer"]:
                 self.register_mistake()
-            self.judge(" ".join(b["answer"]) + ".", b["note"])
+            self.judge(" ".join(b["answer"]) + b.get("punct", "."), b["note"])
 
     def undo_tile(self):
         if self.built and not self.feedback:
@@ -460,6 +511,10 @@ class Game:
         if self.screen == "title":
             if act == "confirm":
                 self.start_episode()
+            elif act in ("up", "left"):
+                self.select_episode(-1)
+            elif act in ("down", "right"):
+                self.select_episode(1)
             elif act == "back":
                 self.running = False
         elif self.screen == "play":
@@ -593,6 +648,20 @@ class Game:
                 surf.fill(tuple(int(top[i] + (bottom[i] - top[i]) * t) for i in range(3)), (0, y, VW, 1))
             Game._bg_cache = surf
         return Game._bg_cache
+
+    _loc_bg_cache = {}
+
+    def loc_gradient(self, color):
+        """背景画像が無い場所のフォールバック: 場所の色から暗い色へのグラデーション。"""
+        color = tuple(color)
+        if color not in Game._loc_bg_cache:
+            surf = pygame.Surface((VW, VH))
+            bottom = (16, 16, 26)
+            for y in range(VH):
+                t = y / VH
+                surf.fill(tuple(int(color[i] + (bottom[i] - color[i]) * t) for i in range(3)), (0, y, VW, 1))
+            Game._loc_bg_cache[color] = surf
+        return Game._loc_bg_cache[color]
 
     def accent_bar(self, width):
         if Game._accent_cache is None:
@@ -746,8 +815,9 @@ class Game:
         f = self.fonts
         # ストーリー風プログレスバー（一番上）
         pygame.draw.rect(surface, (40, 42, 56), (0, 0, VW, 8))
-        if TOTAL_EX:
-            bar = self.accent_bar(int(VW * self.ex_done / TOTAL_EX))
+        total = self.total_ex
+        if total:
+            bar = self.accent_bar(int(VW * self.ex_done / total))
             if bar:
                 surface.blit(bar, (0, 0))
         self.pill(surface, 24, 24, self.location, f["small"], WHITE, (34, 36, 50))
@@ -771,26 +841,12 @@ class Game:
             else:
                 surface.blit(self.bg_gradient(), (0, 0))
             self.draw_particles(surface, ticks)
-            self.avatar(surface, VW // 2, 170, 74, "normal", ticks)
-            draw_center(surface, f["big"], "Yesterday Mission", 280)
-            draw_center(surface, f["small"], "@yesterday_mission ・ 中学2年英語", 362, GRAY)
-            # スタートボタン（ピル）
-            label = "Aボタンではじめる"
-            w = f["mid"].size(label)[0] + 72
-            x = (VW - w) // 2
-            pygame.draw.rect(surface, (8, 8, 14), (x, 452, w, 66), border_radius=33)
-            pygame.draw.rect(surface, GREEN, (x, 446, w, 66), border_radius=33)
-            img = f["mid"].render(label, True, WHITE)
-            surface.blit(img, (x + 36, 460))
-            # ステータスカード
-            self.card(surface, (VW // 2 - 260, 548, 520, 108), (26, 28, 40), 18)
-            best = self.save.get("ep1_best_xp")
-            draw_center(surface, f["small"], EPISODE_TITLE, 566, GRAY)
-            if best is not None:
-                draw_center(surface, f["mid"], "ベスト " + str(best) + " XP ・ クリア済み", 600, GOLD)
-            else:
-                draw_center(surface, f["mid"], "空欄補充／並べ替え／ペア合わせ／仕分けバトル", 600)
-            draw_center(surface, f["small"], "起動回数 " + str(self.save["boots"]) + " 回 ・ Bボタン： 終了", 686, GRAY)
+            self.avatar(surface, VW // 2, 108, 52, "normal", ticks)
+            draw_center(surface, f["big"], "Yesterday Mission", 172)
+            draw_center(surface, f["small"], "@yesterday_mission ・ 中学2年英語", 248, GRAY)
+            self.draw_episode_list(surface)
+            draw_center(surface, f["small"], "十字キーでえらぶ ・ Aボタン： はじめる ・ Bボタン： 終了", 656, GRAY)
+            draw_center(surface, f["small"], "起動回数 " + str(self.save["boots"]) + " 回", 692, GRAY)
         elif self.screen == "play":
             self.draw_play(surface, ticks)
         elif self.screen == "clear":
@@ -798,7 +854,7 @@ class Game:
             self.draw_confetti(surface, ticks)
             self.avatar(surface, VW // 2, 120, 56, "happy", ticks)
             draw_center(surface, f["big"], "エピソード クリア！", 196)
-            total = TOTAL_EX
+            total = self.total_ex
             rank = "S" if self.score >= total else "A" if self.score >= total - 2 else "B" if self.score >= total - 4 else "C"
             # 統計カード（3カラム）
             self.card(surface, (112, 292, 800, 128), (26, 28, 40), 20)
@@ -810,10 +866,12 @@ class Game:
                 img = f["small"].render(label, True, GRAY)
                 surface.blit(img, (cx - img.get_width() // 2, 378))
             draw_center(surface, f["mid"], "ランク " + rank + " ・ 残りハート " + str(self.hearts), 446)
-            y = 500
-            for clue in self.clues:
-                self.pill(surface, (VW - f["small"].size("手がかり：" + clue)[0] - 36) // 2, y, "手がかり：" + clue, f["small"], GOLD, (40, 38, 26))
-                y += 52
+            # 手がかりピル: 2列×3行（下のガイド文字と重ならないように）
+            for i, clue in enumerate(self.clues[:6]):
+                text = "手がかり：" + clue
+                col_cx = VW // 4 + 24 if i % 2 == 0 else VW * 3 // 4 - 24
+                w = f["small"].size(text)[0] + 36
+                self.pill(surface, col_cx - w // 2, 496 + (i // 2) * 52, text, f["small"], GOLD, (40, 38, 26))
             if self.missed:
                 draw_center(surface, f["mid"], "Aボタン： まちがえた問題を復習する（" + str(len(self.missed)) + "問）", 668)
             else:
@@ -827,7 +885,7 @@ class Game:
             if b["type"] == "ask":
                 lines = wrap_text(f["mid"], b["q"], VW - 220) + ["", "正解: " + b["choices"][b["answer"]]]
             elif b["type"] == "order":
-                lines = [b["hint"], "", "正解: " + " ".join(b["answer"]) + "."]
+                lines = [b["hint"], "", "正解: " + " ".join(b["answer"]) + b.get("punct", ".")]
             elif b["type"] == "match":
                 lines = [p[0] + " = " + p[1] for p in b["pairs"]]
             elif b["type"] == "battle":
@@ -847,6 +905,40 @@ class Game:
         ver = f["small"].render("Yesterday Mission " + VERSION, True, GRAY)
         surface.blit(ver, (VW - ver.get_width() - 16, VH - 40))
 
+    def draw_episode_list(self, surface, top=296, visible=3):
+        """タイトル画面のエピソードカード一覧。数が増えたら選択中が見える位置までスクロールする。"""
+        f = self.fonts
+        n = len(EPISODES)
+        first = min(max(0, self.ep_idx - visible + 1), max(0, n - visible))
+        first = min(first, self.ep_idx)
+        x, w, h, gap = 80, VW - 160, 98, 112
+        for row, i in enumerate(range(first, min(n, first + visible))):
+            ep = EPISODES[i]
+            y = top + row * gap
+            selected = i == self.ep_idx
+            self.card(surface, (x, y, w, h), (38, 44, 66) if selected else (26, 28, 40), 20, BLUE if selected else None)
+            # 番号バッジ
+            pygame.draw.circle(surface, GREEN if selected else (70, 76, 96), (x + 52, y + h // 2), 30)
+            img = f["bold"].render(str(ep.get("num", i + 1)), True, WHITE)
+            surface.blit(img, (x + 52 - img.get_width() // 2, y + h // 2 - img.get_height() // 2))
+            img = f["bold"].render(ep["title"], True, WHITE)
+            surface.blit(img, (x + 100, y + 12))
+            img = f["small"].render(ep.get("grammar", ""), True, GRAY)
+            surface.blit(img, (x + 100, y + 58))
+            best = self.best_xp(ep)
+            info = str(count_ex(ep["script"])) + "問"
+            if best is not None:
+                info += " ・ ベスト " + str(best) + " XP"
+                img = f["small"].render("クリア済み", True, GOLD)
+                surface.blit(img, (x + w - 28 - img.get_width(), y + 16))
+            img = f["small"].render(info, True, GOLD if best is not None else GRAY)
+            surface.blit(img, (x + w - 28 - img.get_width(), y + 58))
+        # スクロールの目印
+        if first > 0:
+            draw_center(surface, f["small"], "▲", top - 34, GRAY)
+        if first + visible < n:
+            draw_center(surface, f["small"], "▼", top + visible * gap - 12, GRAY)
+
     def draw_confetti(self, surface, ticks):
         colors = [GOLD, (100, 200, 255), PINK, (120, 230, 150), (255, 150, 90)]
         for i in range(42):
@@ -860,11 +952,14 @@ class Game:
         if self._seen_beat != self.beat:
             self._seen_beat = self.beat
             self.beat_t0 = ticks
-        bg = self.images.get("bg", {}).get(self.location)
+        name, color = self.episode.get("locations", {}).get(self.location, (None, None))
+        bg = self.images.get("bg", {}).get(name) if name else None
         if bg is not None:
             pan = -8 + int(4 * math.sin(ticks / 5200.0))
             surface.blit(bg, (pan, 0))
             self.dim(surface, 95)
+        elif color is not None:
+            surface.blit(self.loc_gradient(color), (0, 0))
         else:
             surface.blit(self.bg_gradient(), (0, 0))
         self.draw_particles(surface, ticks)
@@ -903,7 +998,7 @@ class Game:
             surface.blit(img, (150 + off - img.get_width() // 2, 216 - img.get_height() // 2))
         img = f["bold"].render(b["who"], True, WHITE)
         surface.blit(img, (204 + off, 182))
-        img = f["small"].render("@" + b["who"] + " ・ 昨日", True, GRAY)
+        img = f["small"].render("@" + b["who"] + " ・ " + self.episode.get("time_label", "昨日"), True, GRAY)
         surface.blit(img, (204 + off, 224))
         y = 286
         for line in wrap_text(f["talk"], b["text"], VW - 260):
@@ -946,7 +1041,7 @@ class Game:
     def type_chip(self, surface, b, label):
         f = self.fonts
         self.pill(surface, 60, 128, label, f["small"], WHITE, BLUE)
-        img = f["small"].render(str(self.ex_done + 1) + " / " + str(TOTAL_EX) + " 問", True, GRAY)
+        img = f["small"].render(str(self.ex_done + 1) + " / " + str(self.total_ex) + " 問", True, GRAY)
         surface.blit(img, (VW - img.get_width() - 60, 134))
 
     def draw_ask(self, surface, b):
@@ -980,7 +1075,8 @@ class Game:
         # 作った文（コンポーザー風）
         self.card(surface, (60, 330, VW - 120, 96), (20, 22, 32), 18, (70, 76, 96))
         sentence = " ".join(b["tiles"][i] for i in self.built)
-        img = f["mid"].render(sentence + (" ." if self.built else "（下の単語を順にタップ）"), True, GOLD if self.built else GRAY)
+        punct = b.get("punct", ".")
+        img = f["mid"].render(sentence + (" " + punct if self.built else "（下の単語を順にタップ）"), True, GOLD if self.built else GRAY)
         surface.blit(img, (100, 360))
         if not self.feedback:
             for i, word in enumerate(b["tiles"]):
