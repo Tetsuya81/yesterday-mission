@@ -4,5 +4,4 @@ save.json
 dist/
 pkg/
 screenshot-*.png
-src/sounds/*.wav
 src/fonts/*.ttf
