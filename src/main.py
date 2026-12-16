@@ -1,4 +1,4 @@
-# Yesterday Mission v1.1.0 — 中学2年英語アドベンチャー (KNULLI / Pygame)
+# Yesterday Mission v1.2.0 — 中学2年英語アドベンチャー (KNULLI / Pygame)
 # Duolingo風: 問題形式ミックス（空欄補充・文選択・並べ替え・ペア合わせ）、XP、コンボ、ハート、進捗バー
 import json
 import os
@@ -8,7 +8,7 @@ import pygame
 
 from story import SCRIPT, EPISODE_TITLE
 
-VERSION = "v1.1.0"
+VERSION = "v1.2.0"
 VW, VH = 1024, 768
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 SAVE_PATH = os.path.join(BASE_DIR, "save.json")
@@ -421,64 +421,158 @@ class Game:
                 else:
                     self.screen = "title"
 
-    # ---------- 描画 ----------
+    # ---------- 描画（SNS風デザイン） ----------
+    _bg_cache = None
+    _accent_cache = None
+
+    def bg_gradient(self):
+        if Game._bg_cache is None:
+            surf = pygame.Surface((VW, VH))
+            top, bottom = (16, 16, 26), (34, 24, 54)
+            for y in range(VH):
+                t = y / VH
+                surf.fill(tuple(int(top[i] + (bottom[i] - top[i]) * t) for i in range(3)), (0, y, VW, 1))
+            Game._bg_cache = surf
+        return Game._bg_cache
+
+    def accent_bar(self, width):
+        if Game._accent_cache is None:
+            surf = pygame.Surface((256, 8))
+            c1, c2 = (46, 200, 120), (60, 170, 255)
+            for x in range(256):
+                t = x / 255
+                surf.fill(tuple(int(c1[i] + (c2[i] - c1[i]) * t) for i in range(3)), (x, 0, 1, 8))
+            Game._accent_cache = surf
+        if width <= 0:
+            return None
+        return pygame.transform.scale(Game._accent_cache, (max(1, width), 8))
+
+    def card(self, surface, rect, color=(28, 30, 42), radius=20, border=None):
+        x, y, w, h = rect
+        pygame.draw.rect(surface, (8, 8, 14), (x, y + 6, w, h), border_radius=radius)
+        pygame.draw.rect(surface, color, rect, border_radius=radius)
+        if border:
+            pygame.draw.rect(surface, border, rect, 3, border_radius=radius)
+
+    def pill(self, surface, x, y, text, font, fg=WHITE, bg=(44, 48, 64), pad=18):
+        w = font.size(text)[0] + pad * 2
+        pygame.draw.rect(surface, bg, (x, y, w, 40), border_radius=20)
+        img = font.render(text, True, fg)
+        surface.blit(img, (x + pad, y + 6))
+        return w
+
+    def avatar(self, surface, cx, cy, r, mood="normal"):
+        pygame.draw.circle(surface, (214, 220, 232), (cx, cy), r)
+        pygame.draw.circle(surface, (120, 130, 150), (cx, cy), r, 3)
+        pygame.draw.line(surface, (214, 220, 232), (cx, cy - r), (cx, cy - r - r // 3), 4)
+        pygame.draw.circle(surface, GOLD, (cx, cy - r - r // 3 - 4), max(4, r // 6))
+        er = max(3, r // 6)
+        ey = cy - r // 8
+        if mood == "happy":
+            pygame.draw.arc(surface, (30, 40, 60), (cx - r // 2, ey - er, er * 2, er * 2), 0.3, 2.8, 3)
+            pygame.draw.arc(surface, (30, 40, 60), (cx + r // 6, ey - er, er * 2, er * 2), 0.3, 2.8, 3)
+        elif mood == "sad":
+            pygame.draw.arc(surface, (30, 40, 60), (cx - r // 2, ey, er * 2, er * 2), 3.4, 6.1, 3)
+            pygame.draw.arc(surface, (30, 40, 60), (cx + r // 6, ey, er * 2, er * 2), 3.4, 6.1, 3)
+        else:
+            pygame.draw.circle(surface, (40, 200, 230), (cx - r // 3, ey), er)
+            pygame.draw.circle(surface, (40, 200, 230), (cx + r // 3, ey), er)
+        pygame.draw.arc(surface, (30, 40, 60), (cx - r // 4, cy + r // 6, r // 2, r // 3), 3.4, 6.0, 3)
+
+    def header(self, surface):
+        f = self.fonts
+        # ストーリー風プログレスバー（一番上）
+        pygame.draw.rect(surface, (40, 42, 56), (0, 0, VW, 8))
+        if TOTAL_EX:
+            bar = self.accent_bar(int(VW * self.ex_done / TOTAL_EX))
+            if bar:
+                surface.blit(bar, (0, 0))
+        self.pill(surface, 24, 24, self.location, f["small"], WHITE, (34, 36, 50))
+        # 右上: XPピル + ハート
+        xp_text = str(self.xp) + " XP"
+        w = f["small"].size(xp_text)[0] + 36
+        self.pill(surface, VW - 24 - w - 200, 24, xp_text, f["small"], GOLD, (34, 36, 50))
+        for i in range(5):
+            draw_heart(surface, VW - 216 + i * 38, 30, i < self.hearts)
+        if self.combo >= 2:
+            img = f["small"].render(str(self.combo) + "コンボ中！", True, (255, 150, 90))
+            surface.blit(img, (24, 76))
+
     def draw(self, surface, ticks=0):
         f = self.fonts
         if self.screen == "title":
-            surface.fill((23, 28, 46))
-            draw_chrono(surface, VW // 2 - 55, 92, ticks)
-            draw_center(surface, f["big"], "Yesterday Mission", 230)
-            draw_center(surface, f["mid"], "タイムトラベル英語アドベンチャー", 320)
-            draw_center(surface, f["mid"], EPISODE_TITLE, 420)
+            surface.blit(self.bg_gradient(), (0, 0))
+            self.avatar(surface, VW // 2, 170, 74)
+            draw_center(surface, f["big"], "Yesterday Mission", 280)
+            draw_center(surface, f["small"], "@yesterday_mission ・ 中学2年英語", 362, GRAY)
+            # スタートボタン（ピル）
+            label = "Aボタンではじめる"
+            w = f["mid"].size(label)[0] + 72
+            x = (VW - w) // 2
+            pygame.draw.rect(surface, (8, 8, 14), (x, 452, w, 66), border_radius=33)
+            pygame.draw.rect(surface, GREEN, (x, 446, w, 66), border_radius=33)
+            img = f["mid"].render(label, True, WHITE)
+            surface.blit(img, (x + 36, 460))
+            # ステータスカード
+            self.card(surface, (VW // 2 - 260, 548, 520, 108), (26, 28, 40), 18)
             best = self.save.get("ep1_best_xp")
+            draw_center(surface, f["small"], EPISODE_TITLE, 566, GRAY)
             if best is not None:
-                draw_center(surface, f["small"], "ベスト: " + str(best) + " XP（クリア済み）", 478, GOLD)
-            draw_center(surface, f["mid"], "Aボタン： エピソード1をはじめる", 540)
-            draw_center(surface, f["small"], "問題は4種類：空欄補充・文選択・並べ替え・ペア合わせ", 606, GRAY)
-            draw_center(surface, f["small"], "起動回数: " + str(self.save["boots"]) + " 回 / Bボタン： 終了", 656, GRAY)
+                draw_center(surface, f["mid"], "ベスト " + str(best) + " XP ・ クリア済み", 600, GOLD)
+            else:
+                draw_center(surface, f["mid"], "空欄補充／文選択／並べ替え／ペア合わせ", 600)
+            draw_center(surface, f["small"], "起動回数 " + str(self.save["boots"]) + " 回 ・ Bボタン： 終了", 686, GRAY)
         elif self.screen == "play":
             self.draw_play(surface, ticks)
         elif self.screen == "clear":
-            surface.fill((23, 28, 46))
+            surface.blit(self.bg_gradient(), (0, 0))
             self.draw_confetti(surface, ticks)
-            draw_center(surface, f["big"], "エピソード クリア！", 100)
+            self.avatar(surface, VW // 2, 120, 56, "happy")
+            draw_center(surface, f["big"], "エピソード クリア！", 196)
             total = TOTAL_EX
             rank = "S" if self.score >= total else "A" if self.score >= total - 2 else "B" if self.score >= total - 4 else "C"
-            draw_center(surface, f["mid"], "獲得 XP: " + str(self.xp) + "　初回正解: " + str(self.score) + " / " + str(total) + "　ランク: " + rank, 210)
-            draw_center(surface, f["mid"], "最大コンボ: " + str(self.max_combo) + "　残りハート: " + str(self.hearts), 262)
-            draw_center(surface, f["bold"], "手に入れた手がかり", 330)
-            y = 382
+            # 統計カード（3カラム）
+            self.card(surface, (112, 292, 800, 128), (26, 28, 40), 20)
+            stats = [(str(self.xp), "獲得XP"), (str(self.max_combo), "最大コンボ"), (str(self.score) + "/" + str(total), "初回正解")]
+            for i, (num, label) in enumerate(stats):
+                cx = 112 + 800 * (2 * i + 1) // 6
+                img = f["big"].render(num, True, GOLD if i == 0 else WHITE)
+                surface.blit(img, (cx - img.get_width() // 2, 306))
+                img = f["small"].render(label, True, GRAY)
+                surface.blit(img, (cx - img.get_width() // 2, 378))
+            draw_center(surface, f["mid"], "ランク " + rank + " ・ 残りハート " + str(self.hearts), 446)
+            y = 500
             for clue in self.clues:
-                draw_center(surface, f["mid"], "・" + clue, y, GOLD)
-                y += 44
+                self.pill(surface, (VW - f["small"].size("手がかり：" + clue)[0] - 36) // 2, y, "手がかり：" + clue, f["small"], GOLD, (40, 38, 26))
+                y += 52
             if self.missed:
-                draw_center(surface, f["mid"], "Aボタン： まちがえた問題を復習する（" + str(len(self.missed)) + "問）", 640)
+                draw_center(surface, f["mid"], "Aボタン： まちがえた問題を復習する（" + str(len(self.missed)) + "問）", 668)
             else:
-                draw_center(surface, f["mid"], "全問初回正解！ Aボタン： タイトルへ", 640)
-            draw_center(surface, f["small"], "Bボタン： タイトルへ", 686, GRAY)
+                draw_center(surface, f["mid"], "全問初回正解！ Aボタン： タイトルへ", 668)
         elif self.screen == "review":
-            surface.fill((23, 28, 46))
+            surface.blit(self.bg_gradient(), (0, 0))
             b = self.missed[self.review_idx]
-            draw_center(surface, f["bold"], "復習 " + str(self.review_idx + 1) + " / " + str(len(self.missed)), 90)
+            self.pill(surface, 24, 24, "復習 " + str(self.review_idx + 1) + " / " + str(len(self.missed)), f["small"], WHITE, (34, 36, 50))
+            self.card(surface, (60, 110, VW - 120, 470), (26, 28, 40), 20)
             lines = []
             if b["type"] == "ask":
-                lines = wrap_text(f["mid"], b["q"], VW - 120) + ["", "正解: " + b["choices"][b["answer"]]]
+                lines = wrap_text(f["mid"], b["q"], VW - 220) + ["", "正解: " + b["choices"][b["answer"]]]
             elif b["type"] == "order":
                 lines = [b["hint"], "", "正解: " + " ".join(b["answer"]) + "."]
             elif b["type"] == "match":
                 lines = [p[0] + " = " + p[1] for p in b["pairs"]]
-            y = 170
+            y = 146
             for line in lines:
                 if line:
                     img = f["mid"].render(line, True, GOLD if line.startswith("正解") else WHITE)
-                    surface.blit(img, (60, y))
-                y += 46
-            y += 10
-            for line in wrap_text(f["mid"], b["note"], VW - 120):
+                    surface.blit(img, (100, y))
+                y += 48
+            y += 8
+            for line in wrap_text(f["mid"], b["note"], VW - 220):
                 img = f["mid"].render(line, True, WHITE)
-                surface.blit(img, (60, y))
-                y += 46
-            draw_center(surface, f["small"], "Aボタン： 次へ", 660, GRAY)
+                surface.blit(img, (100, y))
+                y += 48
+            draw_center(surface, f["small"], "Aボタン： 次へ", 640, GRAY)
         ver = f["small"].render("Yesterday Mission " + VERSION, True, GRAY)
         surface.blit(ver, (VW - ver.get_width() - 16, VH - 40))
 
@@ -492,160 +586,166 @@ class Game:
     def draw_play(self, surface, ticks):
         f = self.fonts
         b = self.current()
-        surface.fill(LOC_BG.get(self.location, (30, 34, 48)))
-        # 進捗バー
-        pygame.draw.rect(surface, (50, 56, 72), (24, 18, VW - 240, 20), border_radius=10)
-        if TOTAL_EX:
-            w = int((VW - 240) * self.ex_done / TOTAL_EX)
-            if w > 0:
-                pygame.draw.rect(surface, GREEN, (24, 18, w, 20), border_radius=10)
-        for i in range(5):
-            draw_heart(surface, VW - 200 + i * 38, 10, i < self.hearts)
-        # 場所プレートとステータス
-        pygame.draw.rect(surface, (0, 0, 0), (24, 52, 330, 52), border_radius=10)
-        img = f["mid"].render(self.location, True, WHITE)
-        surface.blit(img, (40, 60))
-        status = str(self.xp) + " XP"
-        if self.combo >= 2:
-            status += "　" + str(self.combo) + "コンボ！"
-        img = f["small"].render(status, True, GOLD)
-        surface.blit(img, (VW - img.get_width() - 24, 58))
+        surface.blit(self.bg_gradient(), (0, 0))
+        self.header(surface)
         if b is None:
             return
         mood = "normal"
         if self.feedback:
             mood = "happy" if self.feedback_good else "sad"
         if b["type"] == "say":
-            draw_chrono(surface, 70, 150, ticks)
-            pygame.draw.rect(surface, DARK, (40, 470, VW - 80, 240), border_radius=14)
-            pygame.draw.rect(surface, BLUE, (40, 470, VW - 80, 240), 3, border_radius=14)
-            pygame.draw.rect(surface, BLUE, (64, 440, 190, 48), border_radius=8)
-            img = f["bold"].render(b["who"], True, WHITE)
-            surface.blit(img, (78, 447))
-            y = 512
-            for line in wrap_text(f["talk"], b["text"], VW - 160):
-                img = f["talk"].render(line, True, WHITE)
-                surface.blit(img, (70, y))
-                y += 44
-            if (ticks // 600) % 2 == 0:
-                img = f["small"].render("A ▸", True, GOLD)
-                surface.blit(img, (VW - 110, 668))
+            self.draw_say(surface, b, ticks)
         elif b["type"] == "ask":
-            draw_chrono(surface, VW - 190, 120, ticks, mood)
             self.draw_ask(surface, b)
         elif b["type"] == "order":
-            draw_chrono(surface, VW - 190, 110, ticks, mood)
             self.draw_order(surface, b)
         elif b["type"] == "match":
-            draw_chrono(surface, VW - 190, 100, ticks, mood)
             self.draw_match(surface, b)
         if self.feedback and b["type"] in EX_TYPES:
-            self.draw_feedback(surface, b)
+            self.draw_feedback(surface, b, mood)
 
-    def draw_feedback(self, surface, b):
+    def draw_say(self, surface, b, ticks):
         f = self.fonts
-        color = GREEN if self.feedback_good else RED
-        pygame.draw.rect(surface, DARK, (40, 500, VW - 80, 190), border_radius=14)
-        pygame.draw.rect(surface, color, (40, 500, VW - 80, 190), 4, border_radius=14)
-        y = 528
-        for line in wrap_text(f["talk"], self.feedback, VW - 160):
-            img = f["talk"].render(line, True, GOLD if self.feedback_good else WHITE)
-            surface.blit(img, (70, y))
-            y += 44
-        if not self.feedback_good and b["type"] == "ask":
-            pass
-        elif not self.feedback_good:
-            pass
+        # SNS投稿カード
+        self.card(surface, (80, 150, VW - 160, 330), (26, 28, 40), 22)
+        if b["who"] == "クロノ":
+            self.avatar(surface, 150, 216, 34)
         else:
-            img = f["mid"].render("手がかり「" + b["clue"] + "」を手に入れた！", True, GOLD) if b.get("clue") else None
-            if img:
-                surface.blit(img, (70, 622))
-        draw_center(surface, f["small"], "Aボタン： 次へ", 700, GRAY)
+            colors = [(240, 150, 110), (120, 200, 150), (130, 170, 250), (230, 170, 90)]
+            col = colors[sum(b["who"].encode("utf-8")) % len(colors)]
+            pygame.draw.circle(surface, col, (150, 216), 34)
+            img = f["bold"].render(b["who"][0], True, DARK)
+            surface.blit(img, (150 - img.get_width() // 2, 216 - img.get_height() // 2))
+        img = f["bold"].render(b["who"], True, WHITE)
+        surface.blit(img, (204, 182))
+        img = f["small"].render("@" + b["who"] + " ・ 昨日", True, GRAY)
+        surface.blit(img, (204, 224))
+        y = 286
+        for line in wrap_text(f["talk"], b["text"], VW - 260):
+            img = f["talk"].render(line, True, WHITE)
+            surface.blit(img, (120, y))
+            y += 46
+        # リアクション行
+        draw_heart(surface, 120, 428, True)
+        img = f["small"].render("24", True, GRAY)
+        surface.blit(img, (162, 430))
+        pygame.draw.rect(surface, GRAY, (250, 430, 30, 22), 2, border_radius=8)
+        img = f["small"].render("8", True, GRAY)
+        surface.blit(img, (292, 430))
+        if (ticks // 600) % 2 == 0:
+            label = "A ▸ つぎへ"
+            w = f["small"].size(label)[0] + 40
+            pygame.draw.rect(surface, BLUE, ((VW - w) // 2, 540, w, 46), border_radius=23)
+            img = f["small"].render(label, True, WHITE)
+            surface.blit(img, ((VW - w) // 2 + 20, 549))
+
+    def draw_feedback(self, surface, b, mood):
+        f = self.fonts
+        # 下からせり出すシート風パネル
+        color = (22, 64, 40) if self.feedback_good else (74, 30, 30)
+        border = GREEN if self.feedback_good else RED
+        pygame.draw.rect(surface, color, (0, 500, VW, 268))
+        pygame.draw.line(surface, border, (0, 500), (VW, 500), 4)
+        self.avatar(surface, 96, 596, 44, mood)
+        y = 536
+        for line in wrap_text(f["talk"], self.feedback, VW - 260):
+            img = f["talk"].render(line, True, GOLD if self.feedback_good else WHITE)
+            surface.blit(img, (170, y))
+            y += 46
+        if self.feedback_good and b.get("clue"):
+            self.pill(surface, 170, 648, "手がかり「" + b["clue"] + "」ゲット！", f["small"], GOLD, (16, 44, 28))
+        draw_center(surface, f["small"], "Aボタン： 次へ", 724, GRAY)
+
+    def type_chip(self, surface, b, label):
+        f = self.fonts
+        self.pill(surface, 60, 128, label, f["small"], WHITE, BLUE)
+        img = f["small"].render(str(self.ex_done + 1) + " / " + str(TOTAL_EX) + " 問", True, GRAY)
+        surface.blit(img, (VW - img.get_width() - 60, 134))
 
     def draw_ask(self, surface, b):
         f = self.fonts
-        img = f["bold"].render("問題（" + str(self.ex_done + 1) + "問目）", True, WHITE)
-        surface.blit(img, (60, 120))
-        y = 180
-        for line in wrap_text(f["mid"], b["q"], VW - 260):
+        self.type_chip(surface, b, "空欄補充" if "___" in b["q"] else "文選択")
+        self.card(surface, (60, 186, VW - 120, 150), (26, 28, 40), 20)
+        y = 216
+        for line in wrap_text(f["mid"], b["q"], VW - 220):
             img = f["mid"].render(line, True, WHITE)
-            surface.blit(img, (60, y))
-            y += 46
+            surface.blit(img, (100, y))
+            y += 48
         if not self.feedback:
-            base = max(y + 16, 300)
+            letters = ["A", "B", "C", "D"]
             for i, choice in enumerate(b["choices"]):
-                yy = base + i * 88
-                if i == self.selected:
-                    pygame.draw.rect(surface, BLUE, (80, yy - 8, VW - 160, 68), border_radius=12)
-                img = f["mid"].render(("▶ " if i == self.selected else "　") + choice, True, WHITE)
-                surface.blit(img, (110, yy))
-            draw_center(surface, f["small"], "十字キーで選択、Aボタンで決定", 700, GRAY)
+                yy = 372 + i * 104
+                selected = i == self.selected
+                self.card(surface, (60, yy, VW - 120, 84), (38, 44, 66) if selected else (26, 28, 40), 18, BLUE if selected else None)
+                pygame.draw.circle(surface, BLUE if selected else (70, 76, 96), (112, yy + 42), 22)
+                img = f["bold"].render(letters[i], True, WHITE)
+                surface.blit(img, (112 - img.get_width() // 2, yy + 24))
+                img = f["mid"].render(choice, True, WHITE)
+                surface.blit(img, (156, yy + 24))
+            draw_center(surface, f["small"], "十字キーで選択、Aボタンで決定", 716, GRAY)
 
     def draw_order(self, surface, b):
         f = self.fonts
-        img = f["bold"].render("並べ替え（" + str(self.ex_done + 1) + "問目）", True, WHITE)
-        surface.blit(img, (60, 120))
+        self.type_chip(surface, b, "並べ替え")
+        self.card(surface, (60, 186, VW - 120, 120), (26, 28, 40), 20)
         img = f["mid"].render("「" + b["hint"] + "」", True, WHITE)
-        surface.blit(img, (60, 172))
-        # 作った文
-        pygame.draw.rect(surface, DARK, (60, 236, VW - 300, 84), border_radius=12)
+        surface.blit(img, (100, 226))
+        # 作った文（コンポーザー風）
+        self.card(surface, (60, 330, VW - 120, 96), (20, 22, 32), 18, (70, 76, 96))
         sentence = " ".join(b["tiles"][i] for i in self.built)
-        img = f["mid"].render(sentence + (" ." if self.built else "（下の単語を順に選ぼう）"), True, GOLD if self.built else GRAY)
-        surface.blit(img, (84, 260))
+        img = f["mid"].render(sentence + (" ." if self.built else "（下の単語を順にタップ）"), True, GOLD if self.built else GRAY)
+        surface.blit(img, (100, 360))
         if not self.feedback:
-            # タイル（3列）
             for i, word in enumerate(b["tiles"]):
                 col, row = i % 3, i // 3
-                x, y = 60 + col * 250, 360 + row * 104
+                x, y = 60 + col * 306, 466 + row * 104
                 w = f["mid"].size(word)[0] + 56
                 if self.used[i]:
-                    pygame.draw.rect(surface, (50, 56, 72), (x, y, w, 64), border_radius=12)
+                    pygame.draw.rect(surface, (34, 36, 48), (x, y, w, 66), border_radius=33)
                     img = f["mid"].render(word, True, (90, 96, 112))
                 else:
-                    color = BLUE if i == self.tile_cursor else (70, 80, 100)
-                    pygame.draw.rect(surface, color, (x, y, w, 64), border_radius=12)
+                    pygame.draw.rect(surface, (8, 8, 14), (x, y + 5, w, 66), border_radius=33)
+                    pygame.draw.rect(surface, BLUE if i == self.tile_cursor else (52, 58, 78), (x, y, w, 66), border_radius=33)
                     img = f["mid"].render(word, True, WHITE)
-                surface.blit(img, (x + 28, y + 14))
-            draw_center(surface, f["small"], "十字キーで移動、Aで置く、Bで1つ戻す", 700, GRAY)
+                surface.blit(img, (x + 28, y + 15))
+            draw_center(surface, f["small"], "十字キーで移動、Aで置く、Bで1つ戻す", 716, GRAY)
 
     def draw_match(self, surface, b):
         f = self.fonts
-        img = f["bold"].render("ペア合わせ（" + str(self.ex_done + 1) + "問目）", True, WHITE)
-        surface.blit(img, (60, 120))
+        self.type_chip(surface, b, "ペア合わせ")
         img = f["mid"].render("英語と日本語のペアを作ろう", True, WHITE)
-        surface.blit(img, (60, 168))
+        surface.blit(img, (60, 190))
         if not self.feedback:
             for i, pair in enumerate(b["pairs"]):
-                y = 240 + i * 104
-                # 左（英語）
+                y = 252 + i * 108
                 if i in self.locked_left:
-                    color, tcol = GREEN, WHITE
+                    lcol, ltcol, lbord = (24, 70, 42), WHITE, GREEN
                 elif self.sel_left == i:
-                    color, tcol = GOLD, DARK
+                    lcol, ltcol, lbord = GOLD, DARK, GOLD
                 elif self.cursor_side == "left" and self.cursor_idx == i:
-                    color, tcol = BLUE, WHITE
+                    lcol, ltcol, lbord = (38, 44, 66), WHITE, BLUE
                 else:
-                    color, tcol = (70, 80, 100), WHITE
-                pygame.draw.rect(surface, color, (60, y, 360, 72), border_radius=12)
-                img = f["mid"].render(pair[0], True, tcol)
-                surface.blit(img, (88, y + 18))
-                # 右（日本語）: right_order[j] がペア番号
+                    lcol, ltcol, lbord = (26, 28, 40), WHITE, None
+                self.card(surface, (60, y, 400, 80), lcol, 18, lbord)
+                img = f["mid"].render(pair[0], True, ltcol)
+                surface.blit(img, (92, y + 22))
                 j = i
                 pair_id = b["right_order"][j]
                 if j in self.locked_right:
-                    color, tcol = GREEN, WHITE
+                    rcol, rbord = (24, 70, 42), GREEN
                 elif self.cursor_side == "right" and self.cursor_idx == j:
-                    color, tcol = BLUE, WHITE
+                    rcol, rbord = (38, 44, 66), BLUE
                 else:
-                    color, tcol = (70, 80, 100), WHITE
-                pygame.draw.rect(surface, color, (470, y, 360, 72), border_radius=12)
-                img = f["mid"].render(b["pairs"][pair_id][1], True, tcol)
-                surface.blit(img, (498, y + 18))
+                    rcol, rbord = (26, 28, 40), None
+                self.card(surface, (500, y, 400, 80), rcol, 18, rbord)
+                img = f["mid"].render(b["pairs"][pair_id][1], True, WHITE)
+                surface.blit(img, (532, y + 22))
             if self.match_msg:
                 img = f["mid"].render(self.match_msg, True, (255, 150, 130))
-                surface.blit(img, (60, 668))
+                surface.blit(img, (60, 700))
             else:
-                draw_center(surface, f["small"], "上下で移動、Aで選ぶ（左→右の順）", 700, GRAY)
+                draw_center(surface, f["small"], "上下で移動、Aで選ぶ（左→右の順）", 716, GRAY)
+
 
 
 def main():
