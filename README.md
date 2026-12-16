@@ -18,7 +18,7 @@
 - `src/main.py` ゲーム本体（エンジン）
 - `src/story.py` エピソードの台本データ（会話と問題）
 - `src/fonts/` 日本語フォント置き場（Zen Kaku Gothic New、OFLライセンス。入手方法は `src/fonts/README.md`）
-- `src/sounds/` 効果音（wav は `tools/gen_sounds.py` で生成するためリポジトリに含めない）
+- `src/sounds/` 効果音（wav 本体もリポジトリに含む。生成は `tools/gen_sounds.py`）
 - `tools/gen_sounds.py` 効果音の生成スクリプト
 - `ports/YesterdayMission.sh` KNULLI Ports 用起動スクリプト
 
